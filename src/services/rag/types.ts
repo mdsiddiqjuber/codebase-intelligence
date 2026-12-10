@@ -21,3 +21,29 @@ export interface RetrievalResult {
   repositoryId: string;
   sources: RetrievedSource[];
 }
+
+export interface ContextBuilderOptions {
+  maxContextChars?: number;
+}
+
+export interface ContextBuilderInput {
+  retrieval: RetrievalResult;
+  options?: ContextBuilderOptions;
+}
+
+export interface CitationSource {
+  index: number;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  symbolName: string;
+  symbolType: string;
+  score: number;
+}
+
+export interface ContextBuildResult {
+  query: string;
+  repositoryId: string;
+  context: string;
+  sources: CitationSource[];
+}
