@@ -1,6 +1,7 @@
 import qdrant from "./qdrant";
 import { CODE_COLLECTION } from "./collection";
 import { generateEmbedding } from "./embedding";
+import { getActiveRepositoryGeneration } from "@/services/repository/active-generation";
 
 export interface CodeSearchResult {
   score: number;
@@ -68,6 +69,7 @@ export async function searchCodebase({
   query,
   limit = 5,
 }: SearchOptions): Promise<CodeSearchResult[]> {
+  const generationId = await getActiveRepositoryGeneration(repositoryId);
   const queryVector = await generateEmbedding(query);
 
   const results = await qdrant.query(
@@ -84,6 +86,11 @@ export async function searchCodebase({
               value: repositoryId,
             },
           },
+          generationId
+            ? { key: "generationId", match: { value: generationId } }
+            // Before the first generation activation, existing indexed points
+            // are the repository's legacy active generation.
+            : { is_empty: { key: "generationId" } },
         ],
       },
     }

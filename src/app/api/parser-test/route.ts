@@ -19,12 +19,17 @@ export async function GET() {
     throw new Error("Failed to parse source code");
   }
 
-  const chunks = extractCodeChunks(tree.rootNode, {
-    repositoryId: "test-repository",
-    filePath: "test.tsx",
-    language: "tsx",
-    sourceCode,
-  });
+  let chunks: ReturnType<typeof extractCodeChunks>;
+  try {
+    chunks = extractCodeChunks(tree.rootNode, {
+      repositoryId: "test-repository",
+      filePath: "test.tsx",
+      language: "tsx",
+      sourceCode,
+    });
+  } finally {
+    tree.delete();
+  }
 
   return NextResponse.json({
     chunks,

@@ -6,18 +6,30 @@ export async function processWithConcurrency<T, R>(
   const results: R[] = new Array(items.length);
 
   let nextIndex = 0;
+  let hasWorkerError = false;
+  let workerError: unknown;
 
   async function runWorker() {
     while (true) {
+      if (hasWorkerError) {
+        return;
+      }
+
       const currentIndex = nextIndex++;
 
       if (currentIndex >= items.length) {
         return;
       }
 
-      results[currentIndex] = await worker(
-        items[currentIndex]
-      );
+      try {
+        results[currentIndex] = await worker(items[currentIndex]);
+      } catch (error) {
+        if (!hasWorkerError) {
+          workerError = error;
+          hasWorkerError = true;
+        }
+        return;
+      }
     }
   }
 
@@ -29,6 +41,10 @@ export async function processWithConcurrency<T, R>(
   );
 
   await Promise.all(workers);
+
+  if (hasWorkerError) {
+    throw workerError;
+  }
 
   return results;
 }

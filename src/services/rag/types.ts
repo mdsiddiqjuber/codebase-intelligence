@@ -47,3 +47,8 @@ export interface ContextBuildResult {
   context: string;
   sources: CitationSource[];
 }
+
+export interface RepositoryAnswer {
+  answer: string;
+  sources: CitationSource[];
+}

@@ -1,5 +1,12 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Server-side Supabase configuration
+
+Resumable ingestion checkpoints and active-generation lookup use
+`SUPABASE_SERVICE_ROLE_KEY`. Configure it only in the server environment (for
+local development, `.env.local`) alongside `NEXT_PUBLIC_SUPABASE_URL`. Do not
+prefix this key with `NEXT_PUBLIC_` or use it in client-side code.
+
 ## Getting Started
 
 First, run the development server:
