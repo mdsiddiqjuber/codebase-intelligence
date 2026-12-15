@@ -1,5 +1,6 @@
 import { buildContext } from "./context-builder";
 import { generateAnswer } from "./gemini-provider";
+import { answerFromContext } from "./answer-from-context";
 import { buildPromptMessages } from "./prompt-builder";
 import { retrieveRelevantCode } from "./retriever";
 import type { RepositoryAnswer } from "./types";
@@ -20,32 +21,17 @@ export async function answerRepositoryQuestion(
     stage = "context building";
     const context = buildContext({ retrieval });
 
-    stage = "prompt building";
-    const messages = buildPromptMessages(context);
-
-    stage = "Gemini generation";
-    const answer = await generateAnswer(messages);
-
-    return {
-      answer,
-      sources: context.sources,
-    };
+    return await answerFromContext(context, () => {
+      stage = "prompt building";
+      return buildPromptMessages(context);
+    }, (messages) => {
+      stage = "Gemini generation";
+      return generateAnswer(messages);
+    });
   } catch (error) {
-    const diagnostic = error instanceof Error
-      ? {
-          name: error.name,
-          message: error.message,
-          stack: error.stack,
-        }
-      : {
-          name: typeof error,
-          message: String(error),
-          stack: undefined,
-        };
-
     console.error("Repository question answering failed", {
       stage,
-      ...diagnostic,
+      errorName: error instanceof Error ? error.name : "UnknownError",
     });
 
     throw error;

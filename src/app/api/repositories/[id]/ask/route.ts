@@ -65,7 +65,6 @@ export async function POST(
     if (repositoryError) {
       console.error("Repository lookup failed for ask request", {
         code: repositoryError.code,
-        message: repositoryError.message,
       });
       return NextResponse.json(
         { error: "Unable to verify repository" },
