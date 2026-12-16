@@ -5,7 +5,11 @@ import { fetchSourceFile } from "@/services/repository/source-fetcher";
 import { isProcessableFile } from "@/services/repository/file-filter";
 import { detectLanguage } from "@/services/parser/language-detector";
 import { parseSourceFile } from "@/services/parser/tree-sitter";
-import { extractCodeChunks } from "@/services/parser/code-chunker";
+import {
+  extractCodeChunks,
+  extractFlowCodeChunks,
+} from "@/services/parser/code-chunker";
+import { parseFlowSourceFile } from "@/services/parser/flow-parser";
 
 export const runtime = "nodejs";
 
@@ -69,19 +73,7 @@ export async function GET(
       file.sha
     );
 
-    const parsedTree = await parseSourceFile(
-      sourceCode,
-      file.path
-    );
-
-    if (!parsedTree) {
-      return NextResponse.json(
-        { error: "Failed to parse source file" },
-        { status: 422 }
-      );
-    }
-
-    const language = detectLanguage(file.path);
+    const language = detectLanguage(file.path, sourceCode);
 
     if (!language) {
       return NextResponse.json(
@@ -90,15 +82,31 @@ export async function GET(
       );
     }
 
-    const chunks = extractCodeChunks(
-      parsedTree.rootNode,
-      {
-        repositoryId: repository.id,
-        filePath: file.path,
-        language,
-        sourceCode,
+    let chunks: ReturnType<typeof extractCodeChunks>;
+
+    if (language === "flow") {
+      chunks = extractFlowCodeChunks(
+        parseFlowSourceFile(sourceCode, file.path),
+        {
+          repositoryId: repository.id,
+          filePath: file.path,
+          language,
+          sourceCode,
+        }
+      );
+    } else {
+      const parsedTree = await parseSourceFile(sourceCode, file.path);
+      try {
+        chunks = extractCodeChunks(parsedTree.rootNode, {
+          repositoryId: repository.id,
+          filePath: file.path,
+          language,
+          sourceCode,
+        });
+      } finally {
+        parsedTree.delete();
       }
-    );
+    }
 
     return NextResponse.json({
       repository: {

@@ -3,6 +3,7 @@ export type CodeSymbolType =
   | "method"
   | "class"
   | "interface"
+  | "type"
   | "variable"
   | "import"
   | "export"
@@ -12,6 +13,7 @@ export type CodeSymbolType =
 export interface CodeChunk {
   id: string;
   repositoryId: string;
+  generationId?: string;
   filePath: string;
   language: string;
   symbolName: string;

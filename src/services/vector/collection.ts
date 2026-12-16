@@ -28,4 +28,9 @@ export async function ensureCodeCollection() {
       field_schema: "keyword",
     }
   );
+
+  await qdrant.createPayloadIndex(CODE_COLLECTION, {
+    field_name: "generationId",
+    field_schema: "keyword",
+  });
 }

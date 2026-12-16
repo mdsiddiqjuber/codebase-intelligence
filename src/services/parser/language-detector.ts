@@ -1,10 +1,12 @@
 export type SupportedLanguage =
   | "typescript"
   | "tsx"
-  | "javascript";
+  | "javascript"
+  | "flow";
 
 export function detectLanguage(
-  filePath: string
+  filePath: string,
+  sourceCode?: string
 ): SupportedLanguage | null {
   const extension = filePath
     .toLowerCase()
@@ -19,12 +21,24 @@ export function detectLanguage(
       return "tsx";
 
     case "js":
-      return "javascript";
+      return sourceCode && hasFlowPragma(sourceCode)
+        ? "flow"
+        : "javascript";
 
     case "jsx":
-      return "javascript";
+      return sourceCode && hasFlowPragma(sourceCode)
+        ? "flow"
+        : "javascript";
 
     default:
       return null;
   }
+}
+
+function hasFlowPragma(sourceCode: string): boolean {
+  const leadingComments = sourceCode.match(
+    /^(?:\s*(?:\/\/[^\r\n]*|\/\*[\s\S]*?\*\/))*/
+  )?.[0] ?? "";
+
+  return /@flow\b/.test(leadingComments);
 }
