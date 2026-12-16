@@ -1,4 +1,8 @@
-import { searchCodebase } from "@/services/vector/search";
+import { getActiveRepositoryGeneration } from "@/services/repository/active-generation";
+import { searchLexicalCode } from "@/services/vector/lexical-search";
+import { searchCodebase, type CodeSearchResult } from "@/services/vector/search";
+import { searchSymbols } from "@/services/vector/symbol-search";
+import { fuseHybridResults } from "./hybrid-ranker";
 import type {
   RetrievalInput,
   RetrievalResult,
@@ -7,11 +11,21 @@ import type {
 const DEFAULT_TOP_K = 5;
 const MAX_TOP_K = 50;
 
-export async function retrieveRelevantCode({
-  repositoryId,
-  question,
-  options,
-}: RetrievalInput): Promise<RetrievalResult> {
+export interface RetrieverDeps {
+  getActiveGeneration?: typeof getActiveRepositoryGeneration;
+  vectorSearch?: typeof searchCodebase;
+  lexicalSearch?: typeof searchLexicalCode;
+  symbolSearch?: typeof searchSymbols;
+}
+
+export async function retrieveRelevantCode(
+  {
+    repositoryId,
+    question,
+    options,
+  }: RetrievalInput,
+  deps?: RetrieverDeps
+): Promise<RetrievalResult> {
   if (typeof repositoryId !== "string" || repositoryId.trim().length === 0) {
     throw new TypeError("repositoryId must be a non-empty string");
   }
@@ -39,16 +53,49 @@ export async function retrieveRelevantCode({
     throw new RangeError("minSimilarityScore must be a finite number between -1 and 1");
   }
 
-  // Search failures deliberately propagate to the caller.
-  const searchResults = await searchCodebase({
-    repositoryId: normalizedRepositoryId,
-    query: normalizedQuestion,
-    limit: topK,
-  });
+  const getActiveGeneration =
+    deps?.getActiveGeneration ?? getActiveRepositoryGeneration;
+  const vectorSearch = deps?.vectorSearch ?? searchCodebase;
+  const lexicalSearch = deps?.lexicalSearch ?? searchLexicalCode;
+  const symbolSearch = deps?.symbolSearch ?? searchSymbols;
 
-  const sources = minSimilarityScore === undefined
-    ? searchResults
-    : searchResults.filter((source) => source.score >= minSimilarityScore);
+  const generationId = await getActiveGeneration(normalizedRepositoryId);
+  const candidateLimit = Math.min(Math.max(topK * 2, topK), MAX_TOP_K);
+
+  // Search failures deliberately propagate to the caller.
+  const [vectorResults, lexicalResults, symbolResults] = await Promise.all([
+    vectorSearch({
+      repositoryId: normalizedRepositoryId,
+      query: normalizedQuestion,
+      limit: candidateLimit,
+      generationId,
+    }),
+    lexicalSearch({
+      repositoryId: normalizedRepositoryId,
+      query: normalizedQuestion,
+      limit: candidateLimit,
+      generationId,
+    }),
+    symbolSearch({
+      repositoryId: normalizedRepositoryId,
+      query: normalizedQuestion,
+      limit: candidateLimit,
+      generationId,
+    }),
+  ]);
+
+  const filteredVectorResults: CodeSearchResult[] =
+    minSimilarityScore === undefined
+      ? vectorResults
+      : vectorResults.filter((source) => source.score >= minSimilarityScore);
+
+  const sources = fuseHybridResults(
+    [filteredVectorResults, lexicalResults, symbolResults],
+    {
+      limit: topK,
+      repositoryId: normalizedRepositoryId,
+    }
+  );
 
   return {
     query: normalizedQuestion,

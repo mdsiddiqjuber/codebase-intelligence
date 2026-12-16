@@ -33,4 +33,36 @@ export async function ensureCodeCollection() {
     field_name: "generationId",
     field_schema: "keyword",
   });
+
+  await qdrant.createPayloadIndex(CODE_COLLECTION, {
+    field_name: "symbolName",
+    field_schema: {
+      type: "text",
+      tokenizer: "prefix",
+      lowercase: true,
+    },
+  });
+
+  await qdrant.createPayloadIndex(CODE_COLLECTION, {
+    field_name: "filePath",
+    field_schema: {
+      type: "text",
+      tokenizer: "prefix",
+      lowercase: true,
+    },
+  });
+
+  await qdrant.createPayloadIndex(CODE_COLLECTION, {
+    field_name: "content",
+    field_schema: {
+      type: "text",
+      tokenizer: "word",
+      lowercase: true,
+    },
+  });
+
+  await qdrant.createPayloadIndex(CODE_COLLECTION, {
+    field_name: "symbolType",
+    field_schema: "keyword",
+  });
 }
