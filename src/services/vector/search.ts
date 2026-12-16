@@ -1,6 +1,7 @@
 import qdrant from "./qdrant";
 import { CODE_COLLECTION } from "./collection";
 import { generateEmbedding } from "./embedding";
+import { parseCodeChunkPayload } from "./query-terms";
 import { getActiveRepositoryGeneration } from "@/services/repository/active-generation";
 
 export interface CodeSearchResult {
@@ -15,111 +16,79 @@ export interface CodeSearchResult {
   endLine: number;
 }
 
-interface SearchOptions {
+export interface SearchOptions {
   repositoryId: string;
   query: string;
   limit?: number;
+  generationId?: string | null;
 }
 
-interface CodeChunkPayload {
-  repositoryId: string;
-  filePath: string;
-  language: string;
-  symbolName: string;
-  symbolType: string;
-  content: string;
-  startLine: number;
-  endLine: number;
+export interface VectorSearchDeps {
+  qdrantClient?: Pick<typeof qdrant, "query">;
+  embedQuery?: typeof generateEmbedding;
+  getActiveGeneration?: typeof getActiveRepositoryGeneration;
 }
 
-function parseCodeChunkPayload(
-  payload: Record<string, unknown> | null | undefined
-): CodeChunkPayload | null {
-  if (!payload) {
-    return null;
-  }
+export async function searchCodebase(
+  {
+    repositoryId,
+    query,
+    limit = 5,
+    generationId: providedGenerationId,
+  }: SearchOptions,
+  deps?: VectorSearchDeps
+): Promise<CodeSearchResult[]> {
+  const embedQuery = deps?.embedQuery ?? generateEmbedding;
+  const qdrantClient = deps?.qdrantClient ?? qdrant;
 
-  if (
-    typeof payload.repositoryId !== "string" ||
-    typeof payload.filePath !== "string" ||
-    typeof payload.language !== "string" ||
-    typeof payload.symbolName !== "string" ||
-    typeof payload.symbolType !== "string" ||
-    typeof payload.content !== "string" ||
-    typeof payload.startLine !== "number" ||
-    typeof payload.endLine !== "number"
-  ) {
-    return null;
-  }
+  const generationId =
+    providedGenerationId !== undefined
+      ? providedGenerationId
+      : deps?.getActiveGeneration
+        ? await deps.getActiveGeneration(repositoryId)
+        : await getActiveRepositoryGeneration(repositoryId);
+  const queryVector = await embedQuery(query);
 
-  return {
-    repositoryId: payload.repositoryId,
-    filePath: payload.filePath,
-    language: payload.language,
-    symbolName: payload.symbolName,
-    symbolType: payload.symbolType,
-    content: payload.content,
-    startLine: payload.startLine,
-    endLine: payload.endLine,
-  };
-}
-
-export async function searchCodebase({
-  repositoryId,
-  query,
-  limit = 5,
-}: SearchOptions): Promise<CodeSearchResult[]> {
-  const generationId = await getActiveRepositoryGeneration(repositoryId);
-  const queryVector = await generateEmbedding(query);
-
-  const results = await qdrant.query(
-    CODE_COLLECTION,
-    {
-      query: queryVector,
-      limit,
-      with_payload: true,
-      filter: {
-        must: [
-          {
-            key: "repositoryId",
-            match: {
-              value: repositoryId,
-            },
+  const results = await qdrantClient.query(CODE_COLLECTION, {
+    query: queryVector,
+    limit,
+    with_payload: true,
+    filter: {
+      must: [
+        {
+          key: "repositoryId",
+          match: {
+            value: repositoryId,
           },
-          generationId
-            ? { key: "generationId", match: { value: generationId } }
-            // Before the first generation activation, existing indexed points
-            // are the repository's legacy active generation.
-            : { is_empty: { key: "generationId" } },
-        ],
-      },
-    }
-  );
+        },
+        generationId
+          ? { key: "generationId", match: { value: generationId } }
+          // Before the first generation activation, existing indexed points
+          // are the repository's legacy active generation.
+          : { is_empty: { key: "generationId" } },
+      ],
+    },
+  });
 
   return results.points
-  .map((result) => {
-    const payload = parseCodeChunkPayload(
-      result.payload
-    );
+    .map((result) => {
+      const payload = parseCodeChunkPayload(result.payload);
 
-    if (!payload) {
-      return null;
-    }
+      if (!payload) {
+        return null;
+      }
 
-    return {
-      score: result.score,
-      repositoryId: payload.repositoryId,
-      filePath: payload.filePath,
-      language: payload.language,
-      symbolName: payload.symbolName,
-      symbolType: payload.symbolType,
-      content: payload.content,
-      startLine: payload.startLine,
-      endLine: payload.endLine,
-    };
-  })
-  .filter(
-    (result): result is CodeSearchResult =>
-      result !== null
-  );
+      return {
+        score: result.score,
+        repositoryId: payload.repositoryId,
+        filePath: payload.filePath,
+        language: payload.language,
+        symbolName: payload.symbolName,
+        symbolType: payload.symbolType,
+        content: payload.content,
+        startLine: payload.startLine,
+        endLine: payload.endLine,
+      };
+    })
+    .filter((result): result is CodeSearchResult => result !== null);
 }
