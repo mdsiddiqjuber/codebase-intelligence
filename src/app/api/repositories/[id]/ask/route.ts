@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase/client";
+import { LlmProviderError } from "@/services/llm/types";
 import { answerRepositoryQuestion } from "@/services/rag/answer-service";
-import { GeminiProviderError } from "@/services/rag/gemini-provider";
 
 export const runtime = "nodejs";
 
@@ -82,7 +82,7 @@ export async function POST(
     const result = await answerRepositoryQuestion(repositoryId, normalizedQuestion);
     return NextResponse.json(result);
   } catch (error) {
-    if (error instanceof GeminiProviderError) {
+    if (error instanceof LlmProviderError) {
       const status = error.code === "configuration"
         ? 503
         : error.code === "rate_limit"

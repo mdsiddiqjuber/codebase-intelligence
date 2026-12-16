@@ -1,5 +1,5 @@
 import { buildContext } from "./context-builder";
-import { generateAnswer } from "./gemini-provider";
+import { generateWithFallback } from "../llm/llm-orchestrator";
 import { answerFromContext } from "./answer-from-context";
 import { buildPromptMessages } from "./prompt-builder";
 import { retrieveRelevantCode } from "./retriever";
@@ -13,7 +13,7 @@ export async function answerRepositoryQuestion(
     | "retrieval"
     | "context building"
     | "prompt building"
-    | "Gemini generation" = "retrieval";
+    | "LLM generation" = "retrieval";
 
   try {
     const retrieval = await retrieveRelevantCode({ repositoryId, question });
@@ -25,8 +25,8 @@ export async function answerRepositoryQuestion(
       stage = "prompt building";
       return buildPromptMessages(context);
     }, (messages) => {
-      stage = "Gemini generation";
-      return generateAnswer(messages);
+      stage = "LLM generation";
+      return generateWithFallback(messages);
     });
   } catch (error) {
     console.error("Repository question answering failed", {
