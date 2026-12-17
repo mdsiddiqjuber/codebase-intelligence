@@ -4,7 +4,7 @@ import type { CitationSource, ContextBuildResult, RepositoryAnswer } from "./typ
 const INSUFFICIENT_EVIDENCE_ANSWER =
   "I couldn't find relevant repository evidence to answer this question.";
 const CITATION_REFERENCE_PATTERN = /\[Source[^\]\r\n]*(?:\]|$)/gim;
-const VALID_CITATION_PATTERN = /^\[Source ([1-9]\d*)\]$/;
+const VALID_CITATION_PATTERN = /^\[Source[^\S\r\n]+([1-9]\d*)\]$/i;
 
 /** Return null when any citation-like reference is malformed or unavailable. */
 export function validateCitationReferences(
@@ -28,8 +28,9 @@ export function validateCitationReferences(
     const index = Number(match[1]);
     if (!validIndexes.has(index)) {
       hasInvalidReference = true;
+      return reference;
     }
-    return reference;
+    return `[Source ${index}]`;
   });
 
   return hasInvalidReference ? null : validatedAnswer;
