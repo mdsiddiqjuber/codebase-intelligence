@@ -8,9 +8,14 @@ import {
   extractCodeChunks,
   extractFlowCodeChunks,
 } from "@/services/parser/code-chunker";
+import {
+  extractFallbackFileStructure,
+  extractFileStructure,
+} from "@/services/graph/structure-extractor";
 import { detectLanguage } from "@/services/parser/language-detector";
 import { parseFlowSourceFile } from "@/services/parser/flow-parser";
 import type { CodeChunk } from "@/types/code-chunk";
+import type { ExtractedFileStructure } from "@/types/structural-graph";
 
 export interface RepositoryFile {
   path: string;
@@ -43,6 +48,19 @@ export async function processRepositorySourceFile(
   file: RepositoryFile,
   options: ProcessFileOptions
 ): Promise<CodeChunk[]> {
+  const { chunks } = await processRepositorySourceFileWithStructure(
+    sourceCode,
+    file,
+    options
+  );
+  return chunks;
+}
+
+export async function processRepositorySourceFileWithStructure(
+  sourceCode: string,
+  file: RepositoryFile,
+  options: ProcessFileOptions
+): Promise<{ chunks: CodeChunk[]; structure: ExtractedFileStructure }> {
 
   const language = detectLanguage(file.path, sourceCode);
 
@@ -53,7 +71,15 @@ export async function processRepositorySourceFile(
   }
 
   if (language === "flow") {
-    return extractWithHermes(sourceCode, file.path, options.repositoryId, language, undefined, options.generationId);
+    const chunks = extractWithHermes(sourceCode, file.path, options.repositoryId, language, undefined, options.generationId);
+    return {
+      chunks,
+      structure: extractFallbackFileStructure(chunks, {
+        filePath: file.path,
+        language,
+        sourceCode,
+      }),
+    };
   }
 
   let tree;
@@ -61,7 +87,7 @@ export async function processRepositorySourceFile(
     tree = await parseSourceFile(sourceCode, file.path);
   } catch (error) {
     if (language === "javascript" && error instanceof TreeSitterSyntaxError) {
-      return extractWithHermes(
+      const chunks = extractWithHermes(
         sourceCode,
         file.path,
         options.repositoryId,
@@ -69,6 +95,14 @@ export async function processRepositorySourceFile(
         error,
         options.generationId
       );
+      return {
+        chunks,
+        structure: extractFallbackFileStructure(chunks, {
+          filePath: file.path,
+          language,
+          sourceCode,
+        }),
+      };
     }
 
     if (error instanceof TreeSitterRuntimeError) {
@@ -78,13 +112,19 @@ export async function processRepositorySourceFile(
   }
 
   try {
-    return extractCodeChunks(tree.rootNode, {
+    const chunks = extractCodeChunks(tree.rootNode, {
       repositoryId: options.repositoryId,
       generationId: options.generationId,
       filePath: file.path,
       language,
       sourceCode,
     });
+    const structure = extractFileStructure(tree.rootNode, {
+      filePath: file.path,
+      language,
+      sourceCode,
+    });
+    return { chunks, structure };
   } finally {
     tree.delete();
   }
