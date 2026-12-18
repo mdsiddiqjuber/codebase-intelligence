@@ -8,7 +8,12 @@ import {
 import { fetchSourceFile, SourceFetchError } from "@/services/repository/source-fetcher";
 import { isProcessableFile } from "@/services/repository/file-filter";
 import { detectLanguage } from "@/services/parser/language-detector";
-import { SourceParseError, processRepositorySourceFile } from "./file-processor";
+import { SourceParseError, processRepositorySourceFileWithStructure } from "./file-processor";
+import {
+  buildAndPersistRepositoryGraphEdges,
+  deleteRepositoryGraphGeneration,
+  upsertFileStructuralNodes,
+} from "@/services/graph/graph-store";
 import { TreeSitterRuntimeError } from "@/services/parser/tree-sitter";
 import {
   findInvalidRepositoryPointIds,
@@ -265,6 +270,8 @@ async function runIngestionJob(
       throw new Error("Ingestion finalization checks did not pass");
     }
 
+    await buildAndPersistRepositoryGraphEdges(repository.id, generationId);
+
     const finished = await activateIngestionGeneration(jobId, leaseToken);
     if (!finished) {
       throw new Error("Ingestion generation could not be activated under its lease");
@@ -343,7 +350,7 @@ async function processCheckpoint(
     fileHash = createHash("sha256").update(sourceCode).digest("hex");
 
     stage = "parser";
-    const chunks = await processRepositorySourceFile(
+    const { chunks, structure } = await processRepositorySourceFileWithStructure(
       sourceCode,
       { path: checkpoint.file_path, sha: checkpoint.blob_sha },
       { repositoryId: repository.id, generationId, owner: repository.owner, repo: repository.name }
@@ -360,6 +367,7 @@ async function processCheckpoint(
     }
 
     stage = "processing";
+    await upsertFileStructuralNodes(repository.id, generationId, structure);
     const saved = await completeIngestionFile({
       jobId: checkpoint.job_id,
       checkpointId: checkpoint.id,
@@ -473,6 +481,11 @@ async function runPendingGenerationCleanups(repositoryId: string): Promise<void>
     }
     try {
       await deleteRepositoryGeneration(repositoryId, cleanup.generation_id);
+      await deleteRepositoryGraphGeneration(
+        repositoryId,
+        cleanup.generation_id,
+        activeGenerationId
+      );
       await completeGenerationCleanup(cleanup.id);
     } catch (error) {
       console.error("Retired Qdrant generation cleanup failed", {
