@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
-import { RepositoryChat } from "@/components/chat/repository-chat";
+import { RepositoryWorkspace } from "@/components/repositories/repository-workspace";
 import {
   getRepositoryById,
   listRepositories,
@@ -26,7 +26,7 @@ export default async function RepositoryPage({
 
   return (
     <AppShell repositories={repositories}>
-      <RepositoryChat repository={repository} />
+      <RepositoryWorkspace repository={repository} />
     </AppShell>
   );
 }
