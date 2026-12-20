@@ -3,8 +3,8 @@ import type { CitationSource, ContextBuildResult, RepositoryAnswer } from "./typ
 
 const INSUFFICIENT_EVIDENCE_ANSWER =
   "I couldn't find relevant repository evidence to answer this question.";
-const CITATION_REFERENCE_PATTERN = /\[Source[^\]\r\n]*(?:\]|$)/gim;
-const VALID_CITATION_PATTERN = /^\[Source[^\S\r\n]+([1-9]\d*)\]$/i;
+const CITATION_REFERENCE_PATTERN = /\[Source[^\]]*(?:\]|$)/gim;
+const VALID_CITATION_PATTERN = /^\[Source[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+([1-9]\d*)\]$/i;
 
 /** Return null when any citation-like reference is malformed or unavailable. */
 export function validateCitationReferences(

@@ -494,7 +494,9 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
       file: fileSummary,
       depth: impact.depth,
       classification: impact.depth === 1 ? "direct" : "indirect",
-      evidencePaths: impact.evidencePaths,
+      // File records aggregate evidence across symbols in the file. Keep their
+      // path arrays independent so that aggregation cannot mutate a symbol's paths.
+      evidencePaths: impact.evidencePaths.map((path) => [...path]),
     });
   }
 
