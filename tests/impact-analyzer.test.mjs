@@ -132,6 +132,49 @@ test("multiple dependency paths deduplicate an impact and retain shortest eviden
   assert.equal(upstream.evidencePaths.length, 2);
 });
 
+test("same-file callers keep separate symbol evidence while the affected file aggregates both", () => {
+  const geometryPath = "src/math/geometry.ts";
+  const nodes = [
+    graphNode("geometry-file", "file", { file_path: geometryPath }),
+    graphNode("target", "function", { file_path: geometryPath }),
+    graphNode("circleArea", "function", { file_path: geometryPath, start_line: 3, end_line: 5 }),
+    graphNode("rectangleArea", "function", { file_path: geometryPath, start_line: 8, end_line: 12 }),
+  ];
+  const edges = [
+    graphEdge("circle-call", "circleArea", "target", "CALLS", {
+      sourceFilePath: geometryPath,
+      startLine: 4,
+      endLine: 4,
+    }),
+    graphEdge("rectangle-call-a", "rectangleArea", "target", "CALLS", {
+      sourceFilePath: geometryPath,
+      startLine: 9,
+      endLine: 9,
+    }),
+    graphEdge("rectangle-call-b", "rectangleArea", "target", "CALLS", {
+      sourceFilePath: geometryPath,
+      startLine: 10,
+      endLine: 10,
+    }),
+  ];
+
+  const result = analyze(nodes, edges);
+  const circle = result.directImpacts.find(({ node }) => node.id === "circleArea");
+  const rectangle = result.directImpacts.find(({ node }) => node.id === "rectangleArea");
+  const file = result.affectedFiles.find(({ filePath }) => filePath === geometryPath);
+
+  assert.deepEqual(circle.evidencePaths.flat().map(({ edgeId }) => edgeId), ["circle-call"]);
+  assert.deepEqual(rectangle.evidencePaths.flat().map(({ edgeId }) => edgeId), [
+    "rectangle-call-a",
+    "rectangle-call-b",
+  ]);
+  assert.deepEqual(file.evidencePaths.flat().map(({ edgeId }) => edgeId), [
+    "circle-call",
+    "rectangle-call-a",
+    "rectangle-call-b",
+  ]);
+});
+
 test("a later longer path does not replace a previously discovered shorter impact", () => {
   const nodes = [graphNode("target"), graphNode("middle"), graphNode("upstream")];
   const edges = [
