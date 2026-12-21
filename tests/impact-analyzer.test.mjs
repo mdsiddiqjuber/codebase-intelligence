@@ -3,6 +3,9 @@ import test from "node:test";
 
 import {
   analyzeImpactGraph,
+  createRelationshipRowLimitReason,
+  fetchIncomingImpactEdges,
+  hasImpactCoverageTruncation,
   normalizeImpactAnalysisOptions,
 } from "../src/services/impact/impact-analyzer.ts";
 
@@ -214,6 +217,20 @@ test("maximum depth bounds indirect traversal", () => {
   assert.deepEqual(result.directImpacts.map(({ node }) => node.id), ["middle"]);
   assert.deepEqual(result.indirectImpacts, []);
   assert.ok(result.limitations.some((limitation) => limitation.includes("maximum depth of 1")));
+  assert.deepEqual(result.truncationReasons.map((reason) => reason.code), ["max-depth-reached"]);
+  assert.equal(result.truncationReasons[0].limit, 1);
+});
+
+test("reaching maxDepth without an unexplored relationship does not report depth truncation", () => {
+  const result = analyze(
+    [graphNode("target"), graphNode("middle")],
+    [graphEdge("middle-target", "middle", "target")],
+    "target",
+    { maxDepth: 1 }
+  );
+
+  assert.equal(result.isTruncated, false);
+  assert.deepEqual(result.truncationReasons, []);
 });
 
 test("result limit is enforced and marks incomplete results", () => {
@@ -227,6 +244,171 @@ test("result limit is enforced and marks incomplete results", () => {
 
   assert.equal(result.directImpacts.length, 1);
   assert.equal(result.isTruncated, true);
+  assert.deepEqual(result.truncationReasons.map((reason) => reason.code), ["impact-limit-reached"]);
+  assert.equal(result.truncationReasons[0].limit, 1);
+});
+
+test("an exact impact limit does not report omitted impacts", () => {
+  const result = analyze(
+    [graphNode("target"), graphNode("caller")],
+    [graphEdge("caller-target", "caller", "target")],
+    "target",
+    { limit: 1 }
+  );
+
+  assert.equal(result.isTruncated, false);
+  assert.deepEqual(result.truncationReasons, []);
+});
+
+test("truncation reasons are unique and relationship-row limits retain configured values", () => {
+  const reason = {
+    code: "relationship-row-limit-reached",
+    description: "The relationship-row budget of 5000 omitted additional relationships.",
+    limit: 5_000,
+  };
+  const result = analyzeImpactGraph({
+    repositoryId: REPOSITORY,
+    generationId: GENERATION,
+    targetSymbolId: "target",
+    nodes: [graphNode("target"), graphNode("caller-a"), graphNode("caller-b")],
+    edges: [graphEdge("a-target", "caller-a", "target"), graphEdge("b-target", "caller-b", "target")],
+    options: { limit: 1 },
+    additionalTruncationReasons: [reason, reason],
+  });
+
+  assert.equal(result.isTruncated, true);
+  assert.deepEqual(result.truncationReasons.map(({ code }) => code), [
+    "relationship-row-limit-reached",
+    "impact-limit-reached",
+  ]);
+});
+
+test("incoming edge fetch reports only qualifying rows omitted by its actual budget", async () => {
+  const targetIds = ["target"];
+  const relationshipTypes = ["CALLS"];
+  const makeRow = (sourceNodeId) => ({
+    id: `edge-${sourceNodeId}`,
+    repositoryId: REPOSITORY,
+    generationId: GENERATION,
+    relationshipType: "CALLS",
+    sourceNodeId,
+    targetNodeId: "target",
+    sourceFilePath: `src/${sourceNodeId}.ts`,
+    startLine: 1,
+    endLine: 1,
+    metadata: {},
+  });
+  const fetchPage = (rows) => async ({ targetIds: targets, relationshipTypes: types, offset, pageSize, excludedSourceIds }) =>
+    rows
+      .filter((row) => targets.includes(row.targetNodeId))
+      .filter((row) => types.includes(row.relationshipType))
+      .filter((row) => !excludedSourceIds.includes(row.sourceNodeId))
+      .slice(offset, offset + pageSize);
+  const rowLimitReason = (result, configuredLimit) =>
+    createRelationshipRowLimitReason(configuredLimit, result.truncated);
+
+  const exactlyAtLimit = await fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    2,
+    fetchPage([makeRow("caller-a"), makeRow("caller-b")])
+  );
+  assert.equal(exactlyAtLimit.edges.length, 2);
+  assert.equal(exactlyAtLimit.truncated, false);
+  assert.equal(rowLimitReason(exactlyAtLimit, 2), null);
+
+  const overLimit = await fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    2,
+    fetchPage([makeRow("caller-a"), makeRow("caller-b"), makeRow("caller-c")])
+  );
+  assert.equal(overLimit.edges.length, 2);
+  assert.equal(overLimit.truncated, true);
+  assert.deepEqual(rowLimitReason(overLimit, 2), {
+    code: "relationship-row-limit-reached",
+    description: "The relationship-row budget of 2 omitted additional qualifying relationships.",
+    limit: 2,
+  });
+
+  const noRowsAtExhaustion = await fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    0,
+    fetchPage([])
+  );
+  assert.equal(noRowsAtExhaustion.truncated, false);
+  assert.equal(rowLimitReason(noRowsAtExhaustion, 5_000), null);
+
+  const additionalAtExhaustion = await fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    0,
+    fetchPage([makeRow("new-caller")])
+  );
+  assert.equal(additionalAtExhaustion.truncated, true);
+  assert.equal(rowLimitReason(additionalAtExhaustion, 5_000)?.code, "relationship-row-limit-reached");
+
+  const onlyVisitedAtExhaustion = await fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    0,
+    fetchPage([makeRow("visited-caller")]),
+    ["visited-caller"]
+  );
+  assert.equal(onlyVisitedAtExhaustion.truncated, false);
+  assert.equal(rowLimitReason(onlyVisitedAtExhaustion, 5_000), null);
+});
+
+test("coverage remains truncated for observed row-budget limitations without a reason", () => {
+  assert.equal(
+    hasImpactCoverageTruncation(false, ["Analysis stopped at the relationship evidence limit."], []),
+    true
+  );
+  assert.equal(hasImpactCoverageTruncation(false, [], []), false);
+  assert.equal(hasImpactCoverageTruncation(true, [], []), true);
+});
+
+test("incoming edge pagination applies its row budget across multiple target batches", async () => {
+  const targetIds = Array.from({ length: 51 }, (_, index) => `target-${index}`);
+  const makeTargetRow = (sourceNodeId, targetNodeId) => ({
+    id: `edge-${sourceNodeId}`,
+    repositoryId: REPOSITORY,
+    generationId: GENERATION,
+    relationshipType: "CALLS",
+    sourceNodeId,
+    targetNodeId,
+    sourceFilePath: `src/${sourceNodeId}.ts`,
+    startLine: 1,
+    endLine: 1,
+    metadata: {},
+  });
+  const rows = [
+    makeTargetRow("source-a", targetIds[0]),
+    makeTargetRow("source-b", targetIds[50]),
+  ];
+  const requests = [];
+  const fetchPage = async (request) => {
+    requests.push(request);
+    return rows
+      .filter((row) => request.targetIds.includes(row.targetNodeId))
+      .filter((row) => request.relationshipTypes.includes(row.relationshipType))
+      .filter((row) => !request.excludedSourceIds.includes(row.sourceNodeId))
+      .slice(request.offset, request.offset + request.pageSize);
+  };
+
+  const exactlyAtLimit = await fetchIncomingImpactEdges(targetIds, ["CALLS"], 2, fetchPage);
+  assert.equal(exactlyAtLimit.edges.length, 2);
+  assert.equal(exactlyAtLimit.truncated, false);
+  assert.deepEqual(requests.map((request) => request.targetIds.length), [50, 1]);
+
+  requests.length = 0;
+  rows.push(makeTargetRow("source-c", targetIds[50]));
+  const overLimit = await fetchIncomingImpactEdges(targetIds, ["CALLS"], 2, fetchPage);
+  assert.equal(overLimit.edges.length, 2);
+  assert.equal(overLimit.truncated, true);
+  assert.deepEqual(requests.map((request) => request.targetIds.length), [50, 1]);
+  assert.equal(createRelationshipRowLimitReason(2, overLimit.truncated)?.code, "relationship-row-limit-reached");
 });
 
 test("IMPORTS are reported only as potential module impacts with file-level evidence", () => {

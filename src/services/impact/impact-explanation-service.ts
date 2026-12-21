@@ -4,9 +4,11 @@ import type {
   ImpactAnalysisResult,
   ImpactEvidenceStep,
   ImpactRecord,
+  ImpactTruncationReason,
 } from "./impact-analyzer";
 import type {
   ImpactContextCoverage,
+  ImpactContextTruncationReason,
   ImpactExplanationContext,
   ImpactGraphEvidence,
 } from "./impact-context-builder";
@@ -62,6 +64,8 @@ export interface ImpactExplanationResult {
   limitations: string[];
   sources: CitationSource[];
   coverage: ImpactContextCoverage;
+  graphTruncationReasons: ImpactTruncationReason[];
+  contextTruncationReasons: ImpactContextTruncationReason[];
   isTruncated: boolean;
 }
 
@@ -351,6 +355,8 @@ function buildResult(
     ])),
     sources: context.retrievedContext.sources,
     coverage: context.coverage,
+    graphTruncationReasons: analysis.truncationReasons ?? [],
+    contextTruncationReasons: context.truncationReasons ?? [],
     isTruncated: hasTruncation(analysis, context),
   };
 }
@@ -448,7 +454,9 @@ function normalizeNarrative(value: string): string {
 
 function hasTruncation(analysis: ImpactAnalysisResult, context: ImpactExplanationContext): boolean {
   const coverage = context.coverage;
-  return analysis.isTruncated || Object.values(coverage).some((items) => items.length > 0);
+  return analysis.isTruncated ||
+    (context.truncationReasons?.length ?? 0) > 0 ||
+    Object.values(coverage).some((items) => items.length > 0);
 }
 
 function getCitationIndexes(text: string): number[] {

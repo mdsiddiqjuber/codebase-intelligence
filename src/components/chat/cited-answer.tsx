@@ -8,6 +8,7 @@ interface CitedAnswerProps {
   sources: CitationSource[];
   selectedSource: CitationSource | null;
   onSelectSource: (source: CitationSource) => void;
+  showSources?: boolean;
 }
 
 export function CitedAnswer({
@@ -15,6 +16,7 @@ export function CitedAnswer({
   sources,
   selectedSource,
   onSelectSource,
+  showSources = true,
 }: CitedAnswerProps) {
   const segments = parseAnswerSegments(answer, sources);
 
@@ -62,7 +64,7 @@ export function CitedAnswer({
         })}
       </div>
 
-      {sources.length > 0 && (
+      {showSources && sources.length > 0 && (
         <div className="border-t border-slate-100 pt-2.5">
           <p className="mb-1.5 text-xs font-medium text-slate-500">
             Retrieved sources
