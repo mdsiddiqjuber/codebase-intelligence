@@ -10,6 +10,7 @@ import type {
   AffectedFileRecord,
   ImpactAnalysisResult,
   ImpactRecord,
+  ImpactTruncationReason,
 } from "./impact-analyzer";
 
 const DEFAULT_MAX_CONTEXT_CHARS = 18_000;
@@ -32,7 +33,22 @@ export interface ImpactExplanationContext {
   retrievedSourceBlocks: Array<{ source: CitationSource; content: string }>;
   maxSerializedChars: number;
   coverage: ImpactContextCoverage;
+  truncationReasons: ImpactContextTruncationReason[];
   limitations: string[];
+}
+
+export type ImpactContextTruncationReasonCode =
+  | "graph-context-records-omitted"
+  | "retrieval-query-limit-reached"
+  | "source-context-budget-reached"
+  | "module-impact-evidence-excluded"
+  | "serialized-prompt-budget-reached";
+
+export interface ImpactContextTruncationReason {
+  code: ImpactContextTruncationReasonCode;
+  description: string;
+  count?: number;
+  limit?: number;
 }
 
 export interface ImpactContextCoverage {
@@ -63,7 +79,10 @@ export interface ImpactGraphEvidence {
   indirectImpacts: ImpactRecord[];
   potentialModuleImpacts: ImpactRecord[];
   affectedFiles: AffectedFileRecord[];
+  /** True when context budgets omit graph records; distinct from traversal coverage. */
+  contextTruncated: boolean;
   isTruncated: boolean;
+  truncationReasons: ImpactTruncationReason[];
   limitations: string[];
 }
 
@@ -78,12 +97,19 @@ export async function buildImpactExplanationContext(
   }
 
   const limitations = new Set(analysis.limitations);
+  const truncationReasons: ImpactContextTruncationReason[] = [];
   const graphBudget = Math.floor(maxContextChars * GRAPH_CONTEXT_SHARE);
   const graph = buildBoundedGraphEvidence(analysis, graphBudget);
   if (graph.omittedCount > 0) {
     limitations.add(
       `${graph.omittedCount} graph impact record(s) were omitted from the model context to stay within its size limit.`
     );
+    addContextTruncationReason(truncationReasons, {
+      code: "graph-context-records-omitted",
+      description: `${graph.omittedCount} graph impact record(s) were omitted from the AI model context due to its size budget.`,
+      count: graph.omittedCount,
+      limit: graphBudget,
+    });
   }
 
   const retrievalQueries = buildRetrievalQueries(analysis);
@@ -96,6 +122,12 @@ export async function buildImpactExplanationContext(
     limitations.add(
       `${omittedRetrievalCount} impacted symbol or file record(s) were not individually retrieved because of the query limit.`
     );
+    addContextTruncationReason(truncationReasons, {
+      code: "retrieval-query-limit-reached",
+      description: `${omittedRetrievalCount} impacted symbol or file record(s) were not individually retrieved because of the query limit.`,
+      count: omittedRetrievalCount,
+      limit: MAX_RETRIEVAL_QUERIES,
+    });
   }
 
   const retrieve = deps.retrieve ?? loadRetriever;
@@ -122,10 +154,17 @@ export async function buildImpactExplanationContext(
     retrieval,
     options: { maxContextChars: remainingCodeBudget },
   });
-  if (countUniqueSources(retrievedSources) > retrievedContext.sources.length) {
+  const omittedSourceCount = countUniqueSources(retrievedSources) - retrievedContext.sources.length;
+  if (omittedSourceCount > 0) {
     limitations.add(
       "Some retrieved code chunks were omitted to fit the overall context character budget."
     );
+    addContextTruncationReason(truncationReasons, {
+      code: "source-context-budget-reached",
+      description: `${omittedSourceCount} retrieved code chunk(s) were omitted to fit the source-context character budget.`,
+      count: omittedSourceCount,
+      limit: maxContextChars,
+    });
   }
   if (retrievedContext.sources.length === 0) {
     limitations.add(
@@ -173,6 +212,7 @@ export async function buildImpactExplanationContext(
     retrievedSourceBlocks,
     maxSerializedChars: maxContextChars,
     coverage,
+    truncationReasons,
     limitations: Array.from(limitations),
   };
 }
@@ -236,7 +276,9 @@ function buildBoundedGraphEvidence(
     indirectImpacts: [],
     potentialModuleImpacts: [],
     affectedFiles: [],
+    contextTruncated: false,
     isTruncated: analysis.isTruncated,
+    truncationReasons: analysis.truncationReasons ?? [],
     limitations: analysis.limitations,
   };
   if (JSON.stringify(evidence).length > budget) {
@@ -253,8 +295,15 @@ function buildBoundedGraphEvidence(
   );
   const omittedFiles = appendWithinBudget(analysis.affectedFiles, evidence.affectedFiles, evidence, budget);
   const omittedCount = omittedDirect.length + omittedIndirect.length + omittedModules.length + omittedFiles.length;
-  if (omittedCount > 0) evidence.isTruncated = true;
+  if (omittedCount > 0) evidence.contextTruncated = true;
   return { evidence, omittedCount, omittedDirect, omittedIndirect, omittedModules, omittedFiles };
+}
+
+function addContextTruncationReason(
+  reasons: ImpactContextTruncationReason[],
+  reason: ImpactContextTruncationReason
+): void {
+  if (!reasons.some((existing) => existing.code === reason.code)) reasons.push(reason);
 }
 
 function appendWithinBudget<T>(

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildImpactExplanationContext } from "../src/services/impact/impact-context-builder.ts";
@@ -107,7 +108,9 @@ function makeGraphEvidence(analysis) {
     indirectImpacts: analysis.indirectImpacts,
     potentialModuleImpacts: analysis.potentialModuleImpacts,
     affectedFiles: analysis.affectedFiles,
+    contextTruncated: false,
     isTruncated: analysis.isTruncated,
+    truncationReasons: analysis.truncationReasons ?? [],
     limitations: analysis.limitations,
   };
 }
@@ -143,6 +146,7 @@ function makeContext(analysis = makeAnalysis(), sources = [citationSource()]) {
     })),
     maxSerializedChars: 18_000,
     coverage,
+    truncationReasons: [],
     limitations: analysis.limitations,
   };
 }
@@ -208,6 +212,26 @@ test("impact retrieval is bounded, generation-pinned, and allocates queries acro
   assert.ok(requests.some(({ input }) => input.question.includes("module0.ts")));
   assert.ok(result.coverage.unretrievedSymbolIds.includes("direct-11"));
   assert.ok(result.coverage.unretrievedModuleFilePaths.includes("src/module-2.ts"));
+  assert.ok(result.truncationReasons.some((reason) => reason.code === "retrieval-query-limit-reached"));
+});
+
+test("graph-context omission is reported separately from graph traversal truncation", async () => {
+  const base = makeAnalysis({
+    directImpacts: Array.from({ length: 12 }, (_, index) => ({
+      ...makeAnalysis().directImpacts[0],
+      node: node(`large-${index}`, "function", `src/${"long-path/".repeat(12)}${index}.ts`, "a".repeat(300)),
+    })),
+  });
+  const context = await buildImpactExplanationContext(base, { maxContextChars: 4_000 }, {
+    retrieve: async () => ({ repositoryId: REPOSITORY_ID, query: "impact", sources: [] }),
+    buildCodeContext: buildContext,
+  });
+
+  assert.equal(base.isTruncated, false);
+  assert.ok(context.coverage.omittedGraphSymbolIds.length > 0);
+  assert.ok(context.truncationReasons.some((reason) => reason.code === "graph-context-records-omitted"));
+  assert.equal(context.graphEvidenceRecords.isTruncated, false);
+  assert.equal(context.graphEvidenceRecords.contextTruncated, true);
 });
 
 test("bounded prompt serializes within its actual character budget and omits graph IDs consistently", () => {
@@ -227,8 +251,20 @@ test("bounded prompt serializes within its actual character budget and omits gra
   assert.ok(serializedLength <= context.maxSerializedChars);
   assert.ok(prompt.context.coverage.omittedGraphSymbolIds.length > 0);
   assert.ok(prompt.context.limitations.some((item) => item.includes("graph evidence was omitted")));
+  assert.equal(prompt.context.graphEvidenceRecords.isTruncated, false);
+  assert.equal(prompt.context.graphEvidenceRecords.contextTruncated, true);
   assert.ok(!payload.graphEvidence.includes("large-29"));
   assert.ok(!Object.hasOwn(payload, "knownImpactedIds"));
+});
+
+test("impact prompt guards against unsupported numerical guarantees and requires grounded test outcomes", () => {
+  const prompt = buildImpactPrompt(makeContext());
+  const system = prompt.messages.find((message) => message.role === "system").content;
+
+  assert.match(system, /clamping an input does not by itself guarantee that subsequent calculations remain finite/i);
+  assert.match(system, /JavaScript, numeric overflow can produce Infinity and does not necessarily throw/i);
+  assert.match(system, /Suggested tests must use mathematically valid expected outcomes supported by the supplied source/i);
+  assert.match(system, /Every inferred consequence and test suggestion must cite at least one supplied source using \[Source N\]/);
 });
 
 test("model output cannot explain an omitted graph record", () => {
@@ -248,6 +284,7 @@ test("module records and module-only source are excluded from model evidence", a
   assert.ok(!payload.graphEvidence.includes("consumer.ts"));
   assert.ok(!payload.retrievedContext.includes("consumer.ts"));
   assert.ok(prompt.context.coverage.omittedGraphModuleFilePaths.includes("src/consumer.ts"));
+  assert.ok(prompt.context.truncationReasons.some((reason) => reason.code === "module-impact-evidence-excluded"));
 
   for (const explanation of [
     "consumer calls clampNumber [Source 1]",
@@ -344,6 +381,78 @@ test("uncited behavioral claims and uncited test suggestions are discarded", asy
     assert.deepEqual(result.suggestedTests, []);
     assert.ok(result.limitations.some((item) => item.includes("citations were missing")));
   }
+});
+
+test("multiple narrative items preserve their individual validated citations", async () => {
+  const context = makeContext(makeAnalysis(), [
+    citationSource(1, "src/math.ts"),
+    citationSource(2, "src/arrays.ts"),
+  ]);
+  const result = await explainRepositoryImpact(
+    { repositoryId: REPOSITORY_ID, symbolId: target.id },
+    serviceDeps({
+      context,
+      output: generatedOutput({
+        inferredConsequences: [
+          { explanation: "The target behavior is defined here [Source 1].", relatedNodeIds: ["middle"] },
+          { explanation: "The caller applies the value here [Source 2].", relatedNodeIds: ["middle"] },
+        ],
+        suggestedTests: [
+          { suggestion: "Check the target boundary [Source 1].", relatedNodeIds: ["middle"] },
+          { suggestion: "Check the caller's transformation [Source 2].", relatedNodeIds: ["middle"] },
+        ],
+      }),
+    })
+  );
+
+  assert.deepEqual(result.inferredConsequences.map((item) => item.sourceIndexes), [[1], [2]]);
+  assert.deepEqual(result.suggestedTests.map((item) => item.sourceIndexes), [[1], [2]]);
+});
+
+test("impact narratives share one source list while retaining clickable inline citations and limitations", () => {
+  const panel = readFileSync(new URL("../src/components/impact/impact-analysis-panel.tsx", import.meta.url), "utf8");
+  const citedAnswer = readFileSync(new URL("../src/components/chat/cited-answer.tsx", import.meta.url), "utf8");
+
+  assert.equal((panel.match(/explanation\.sources\.map\(\(source\)/g) ?? []).length, 1);
+  assert.equal((panel.match(/showSources=\{false\}/g) ?? []).length, 2);
+  assert.match(panel, /onSelectSource=\{setSelectedSource\}/);
+  assert.match(panel, /onClick=\{\(\) => setSelectedSource\(source\)\}/);
+  assert.match(panel, /<SourceDetailPanel source=\{selectedSource\}/);
+  assert.match(citedAnswer, /parseAnswerSegments\(answer, sources\)/);
+  assert.match(citedAnswer, /showSources && sources\.length > 0/);
+  assert.match(panel, /analysis\?\.limitations/);
+  assert.match(panel, /explanation\?\.limitations/);
+  assert.match(panel, /Impact coverage is incomplete/);
+  assert.match(panel, /graphTruncationReasons\.length > 0/);
+  assert.match(panel, /The graph result was truncated/);
+  assert.match(panel, /AI explanation context/);
+  assert.match(panel, /contextTruncationReasons\.map/);
+});
+
+test("graph traversal and AI model-context truncation reasons remain separate in the explanation result", async () => {
+  const analysis = makeAnalysis({
+    isTruncated: true,
+    truncationReasons: [{
+      code: "max-depth-reached",
+      description: "The maximum traversal depth of 3 prevented following additional dependencies.",
+      limit: 3,
+    }],
+  });
+  const context = makeContext(analysis);
+  context.truncationReasons = [{
+    code: "graph-context-records-omitted",
+    description: "Two graph impact records were omitted from AI model context.",
+    count: 2,
+    limit: 10_800,
+  }];
+  const result = await explainRepositoryImpact(
+    { repositoryId: REPOSITORY_ID, symbolId: target.id },
+    serviceDeps({ analysis, context })
+  );
+
+  assert.deepEqual(result.graphTruncationReasons.map((reason) => reason.code), ["max-depth-reached"]);
+  assert.ok(result.contextTruncationReasons.some((reason) => reason.code === "graph-context-records-omitted"));
+  assert.equal(result.isTruncated, true);
 });
 
 test("nested malformed or unavailable citations cause safe graph-only output", async () => {

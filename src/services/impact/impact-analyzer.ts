@@ -13,14 +13,14 @@ const MAX_EDGE_ROWS = 5_000;
 const EDGE_PAGE_SIZE = 500;
 const EVIDENCE_PATHS_PER_IMPACT = 3;
 const SYMBOL_DEPENDENCY_TYPES = ["CALLS", "REFERENCES"] as const;
-type DependencyType = "CALLS" | "REFERENCES" | "IMPORTS";
+export type ImpactDependencyType = "CALLS" | "REFERENCES" | "IMPORTS";
 
 const NODE_SELECT =
   "id, repository_id, generation_id, node_type, name, qualified_name, file_path, start_line, end_line, metadata";
 const EDGE_SELECT =
   "id, repository_id, generation_id, relationship_type, source_node_id, target_node_id, source_file_path, start_line, end_line, metadata";
 
-interface ImpactEdgeRow extends StructuralEdgeSummary {
+export interface ImpactEdgeRow extends StructuralEdgeSummary {
   repositoryId: string;
   generationId: string;
 }
@@ -48,9 +48,41 @@ export interface ImpactAnalysisSettings {
   limit: number;
 }
 
+export type ImpactTruncationReasonCode =
+  | "max-depth-reached"
+  | "impact-limit-reached"
+  | "relationship-row-limit-reached";
+
+export interface ImpactTruncationReason {
+  code: ImpactTruncationReasonCode;
+  description: string;
+  limit?: number;
+}
+
+export function createRelationshipRowLimitReason(
+  limit: number,
+  additionalQualifyingRowsOmitted: boolean
+): ImpactTruncationReason | null {
+  return additionalQualifyingRowsOmitted
+    ? {
+        code: "relationship-row-limit-reached",
+        description: `The relationship-row budget of ${limit} omitted additional qualifying relationships.`,
+        limit,
+      }
+    : null;
+}
+
+export function hasImpactCoverageTruncation(
+  resultIsTruncated: boolean,
+  observedCoverageLimitations: readonly string[],
+  reasons: readonly ImpactTruncationReason[]
+): boolean {
+  return resultIsTruncated || observedCoverageLimitations.length > 0 || reasons.length > 0;
+}
+
 export interface ImpactEvidenceStep {
   edgeId: string;
-  relationshipType: DependencyType;
+  relationshipType: ImpactDependencyType;
   source: StructuralNodeSummary;
   destination: StructuralNodeSummary;
   sourceFilePath: string;
@@ -87,6 +119,7 @@ export interface ImpactAnalysisResult {
   potentialModuleImpacts: ImpactRecord[];
   affectedFiles: AffectedFileRecord[];
   isTruncated: boolean;
+  truncationReasons: ImpactTruncationReason[];
   limitations: string[];
 }
 
@@ -98,6 +131,7 @@ interface ImpactGraphSnapshot {
   edges: ImpactEdgeRow[];
   options?: ImpactAnalysisOptions;
   additionalLimitations?: string[];
+  additionalTruncationReasons?: ImpactTruncationReason[];
 }
 
 interface TraversalOutput {
@@ -164,6 +198,8 @@ export async function analyzeRepositoryImpact(
   for (const file of targetFiles) nodes.set(file.id, file);
 
   const queriedSymbolTargets = new Set<string>();
+  const truncationReasons: ImpactTruncationReason[] = [];
+  let completedDepth = 0;
   let traversal = traverseImpactGraph({
     repositoryId,
     generationId,
@@ -199,8 +235,27 @@ export async function analyzeRepositoryImpact(
     for (const id of newSymbolTargetIds) queriedSymbolTargets.add(id);
 
     const remainingEdgeBudget = MAX_EDGE_ROWS - edges.size;
-    if (remainingEdgeBudget <= 0) {
-      limitations.add(`Analysis stopped at the ${MAX_EDGE_ROWS} relationship evidence limit.`);
+    if (remainingEdgeBudget <= 0 && newSymbolTargetIds.length > 0) {
+      const visitedIds = [
+        targetSymbolId,
+        ...(traversal.result?.directImpacts.map((impact) => impact.node.id) ?? []),
+        ...(traversal.result?.indirectImpacts.map((impact) => impact.node.id) ?? []),
+      ];
+      const budgetProbe = await fetchIncomingEdges(
+        repositoryId,
+        generationId,
+        newSymbolTargetIds,
+        SYMBOL_DEPENDENCY_TYPES,
+        0,
+        visitedIds
+      );
+      if (budgetProbe.truncated) {
+        limitations.add(`Analysis stopped at the ${MAX_EDGE_ROWS} relationship evidence limit.`);
+        addTruncationReason(
+          truncationReasons,
+          createRelationshipRowLimitReason(MAX_EDGE_ROWS, budgetProbe.truncated)!
+        );
+      }
       break;
     }
 
@@ -214,6 +269,10 @@ export async function analyzeRepositoryImpact(
     for (const edge of incomingSymbolEdges.edges) edges.set(edge.id, edge);
     if (incomingSymbolEdges.truncated) {
       limitations.add(`Analysis reached the ${MAX_EDGE_ROWS} relationship evidence limit.`);
+      addTruncationReason(
+        truncationReasons,
+        createRelationshipRowLimitReason(MAX_EDGE_ROWS, incomingSymbolEdges.truncated)!
+      );
     }
 
     const sourceIds = Array.from(new Set(incomingSymbolEdges.edges.map((edge) => edge.sourceNodeId)))
@@ -244,7 +303,40 @@ export async function analyzeRepositoryImpact(
       additionalLimitations: Array.from(limitations),
     });
     frontierIds = traversal.frontierIds;
+    completedDepth = depth;
     if (traversal.result?.isTruncated) break;
+  }
+
+  // Probe one additional relationship layer, then let the traversal's final
+  // frontier check be the single authority for max-depth truncation.
+  if (completedDepth === maxDepth && frontierIds.length > 0) {
+    const visitedIds = new Set([
+      targetSymbolId,
+      ...(traversal.result?.directImpacts.map((impact) => impact.node.id) ?? []),
+      ...(traversal.result?.indirectImpacts.map((impact) => impact.node.id) ?? []),
+    ]);
+    const remainingEdgeBudget = Math.max(0, MAX_EDGE_ROWS - edges.size);
+    const budgetProbe = await fetchIncomingEdges(
+      repositoryId,
+      generationId,
+      frontierIds,
+      SYMBOL_DEPENDENCY_TYPES,
+      remainingEdgeBudget,
+      Array.from(visitedIds)
+    );
+    for (const edge of budgetProbe.edges) edges.set(edge.id, edge);
+    if (budgetProbe.truncated) {
+      limitations.add(`Analysis reached the ${MAX_EDGE_ROWS} relationship evidence limit.`);
+      addTruncationReason(
+        truncationReasons,
+        createRelationshipRowLimitReason(MAX_EDGE_ROWS, budgetProbe.truncated)!
+      );
+    }
+    const probeSourceIds = budgetProbe.edges
+      .map((edge) => edge.sourceNodeId)
+      .filter((id) => !nodes.has(id));
+    const probeSourceNodes = await fetchNodesByIds(repositoryId, generationId, probeSourceIds);
+    for (const node of probeSourceNodes) nodes.set(node.id, node);
   }
 
   let finalTraversal = traverseImpactGraph({
@@ -272,6 +364,7 @@ export async function analyzeRepositoryImpact(
     .filter((node) => node.node_type === "file" && relevantFilePaths.has(node.file_path))
     .map((node) => node.id);
   const remainingEdgeBudget = MAX_EDGE_ROWS - edges.size;
+  const importBudgetExhausted = remainingEdgeBudget <= 0;
   const incomingImportEdges = await fetchIncomingEdges(
     repositoryId,
     generationId,
@@ -279,11 +372,16 @@ export async function analyzeRepositoryImpact(
     ["IMPORTS"],
     remainingEdgeBudget
   );
-  for (const edge of incomingImportEdges.edges) edges.set(edge.id, edge);
+  const processedImportEdges = importBudgetExhausted ? [] : incomingImportEdges.edges;
+  for (const edge of processedImportEdges) edges.set(edge.id, edge);
   if (incomingImportEdges.truncated) {
     limitations.add(`Analysis reached the ${MAX_EDGE_ROWS} relationship evidence limit.`);
+    addTruncationReason(
+      truncationReasons,
+      createRelationshipRowLimitReason(MAX_EDGE_ROWS, incomingImportEdges.truncated)!
+    );
   }
-  const importSourceIds = incomingImportEdges.edges
+  const importSourceIds = processedImportEdges
     .map((edge) => edge.sourceNodeId)
     .filter((id) => !nodes.has(id));
   const importSourceNodes = await fetchNodesByIds(repositoryId, generationId, importSourceIds);
@@ -297,11 +395,21 @@ export async function analyzeRepositoryImpact(
     edges: Array.from(edges.values()),
     options: { maxDepth, limit },
     additionalLimitations: Array.from(limitations),
+    additionalTruncationReasons: truncationReasons,
   });
   if (!finalTraversal.result) return null;
-  return limitations.size > 0
-    ? { ...finalTraversal.result, isTruncated: true }
-    : finalTraversal.result;
+  return {
+    ...finalTraversal.result,
+    isTruncated: hasImpactCoverageTruncation(
+      finalTraversal.result.isTruncated,
+      Array.from(limitations),
+      truncationReasons
+    ),
+    truncationReasons: mergeTruncationReasons(
+      finalTraversal.result.truncationReasons,
+      truncationReasons
+    ),
+  };
 }
 
 function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
@@ -352,7 +460,8 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
     [target.id, { node: target, depth: 0, paths: [[]] }],
   ]);
   let frontier = [target.id];
-  let isTruncated = false;
+  const truncationReasons = mergeTruncationReasons(snapshot.additionalTruncationReasons ?? []);
+  let isTruncated = truncationReasons.length > 0;
 
   for (let depth = 1; depth <= settings.maxDepth && frontier.length > 0; depth += 1) {
     const candidates = new Map<string, { node: PersistedStructuralNode; paths: ImpactEvidenceStep[][] }>();
@@ -388,7 +497,7 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
 
         const step: ImpactEvidenceStep = {
           edgeId: edge.id,
-          relationshipType: edge.relationshipType as DependencyType,
+          relationshipType: edge.relationshipType as ImpactDependencyType,
           source: sourceSummary,
           destination: destinationSummary,
           sourceFilePath: edge.sourceFilePath,
@@ -416,7 +525,14 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
       .sort(([, left], [, right]) => compareNodes(left.node, right.node));
     const remaining = Math.max(0, settings.limit - (bestById.size - 1));
     const accepted = newCandidates.slice(0, remaining);
-    if (accepted.length < newCandidates.length) isTruncated = true;
+    if (accepted.length < newCandidates.length) {
+      isTruncated = true;
+      addTruncationReason(truncationReasons, {
+        code: "impact-limit-reached",
+        description: `The impact result limit of ${settings.limit} omitted additional qualifying impacts.`,
+        limit: settings.limit,
+      });
+    }
 
     const nextFrontier: string[] = [];
     for (const [id, candidate] of candidates) {
@@ -430,6 +546,17 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
       nextFrontier.push(id);
     }
     frontier = nextFrontier;
+  }
+
+  if (frontier.length > 0 && frontier.some((id) =>
+    (incomingByTarget.get(id) ?? []).some((edge) => !bestById.has(edge.sourceNodeId))
+  )) {
+    isTruncated = true;
+    addTruncationReason(truncationReasons, {
+      code: "max-depth-reached",
+      description: `The maximum traversal depth of ${settings.maxDepth} prevented following additional dependencies.`,
+      limit: settings.maxDepth,
+    });
   }
 
   const allImpacts = Array.from(bestById.entries())
@@ -476,7 +603,14 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
   }
   const sortedModuleImpacts = Array.from(moduleImpactsById.values())
     .sort((left, right) => compareSummaries(left.node, right.node));
-  if (sortedModuleImpacts.length > settings.limit) isTruncated = true;
+  if (sortedModuleImpacts.length > settings.limit) {
+    isTruncated = true;
+    addTruncationReason(truncationReasons, {
+      code: "impact-limit-reached",
+      description: `The impact result limit of ${settings.limit} omitted additional qualifying module impacts.`,
+      limit: settings.limit,
+    });
+  }
   const affectedFiles = new Map<string, AffectedFileRecord>();
   for (const impact of [...impacts, ...fileDependencyImpacts]) {
     const persistedFile = impact.node.nodeType === "file"
@@ -526,6 +660,7 @@ function traverseImpactGraph(snapshot: ImpactGraphSnapshot): TraversalOutput {
         (left, right) => left.depth - right.depth || left.filePath.localeCompare(right.filePath)
       ),
       isTruncated,
+      truncationReasons,
       limitations: Array.from(new Set(limitations)),
     },
     frontierIds: frontier,
@@ -586,6 +721,23 @@ function toNodeSummary(node: PersistedStructuralNode): StructuralNodeSummary {
   };
 }
 
+function addTruncationReason(
+  reasons: ImpactTruncationReason[],
+  reason: ImpactTruncationReason
+): void {
+  if (!reasons.some((existing) => existing.code === reason.code)) reasons.push(reason);
+}
+
+function mergeTruncationReasons(
+  ...groups: ImpactTruncationReason[][]
+): ImpactTruncationReason[] {
+  const reasons: ImpactTruncationReason[] = [];
+  for (const group of groups) {
+    for (const reason of group) addTruncationReason(reasons, reason);
+  }
+  return reasons;
+}
+
 async function fetchFileNodes(
   repositoryId: string,
   generationId: string,
@@ -629,50 +781,97 @@ async function fetchNodesByIds(
   return nodes;
 }
 
+export interface IncomingImpactEdgePageRequest {
+  targetIds: string[];
+  relationshipTypes: readonly ImpactDependencyType[];
+  offset: number;
+  pageSize: number;
+  excludedSourceIds: readonly string[];
+}
+
+export async function fetchIncomingImpactEdges(
+  targetIds: string[],
+  relationshipTypes: readonly ImpactDependencyType[],
+  maxRows: number,
+  fetchPage: (request: IncomingImpactEdgePageRequest) => Promise<ImpactEdgeRow[]>,
+  excludedSourceIds: string[] = []
+): Promise<{ edges: ImpactEdgeRow[]; truncated: boolean }> {
+  if (targetIds.length === 0) return { edges: [], truncated: false };
+
+  const rows: ImpactEdgeRow[] = [];
+  const uniqueTargets = Array.from(new Set(targetIds));
+  const excluded = new Set(excludedSourceIds);
+  const budget = Math.max(0, maxRows);
+  for (let index = 0; index < uniqueTargets.length; index += 50) {
+    const batchTargets = uniqueTargets.slice(index, index + 50);
+    let offset = 0;
+    while (true) {
+      const pageSize = budget === 0
+        ? 1
+        : Math.min(EDGE_PAGE_SIZE, budget + 1 - rows.length);
+      if (pageSize <= 0) break;
+      const page = await fetchPage({
+        targetIds: batchTargets,
+        relationshipTypes,
+        offset,
+        pageSize,
+        excludedSourceIds,
+      });
+      const eligible = page.filter((edge) => !excluded.has(edge.sourceNodeId));
+      rows.push(...eligible);
+      if (budget === 0) {
+        if (eligible.length > 0) return { edges: [], truncated: true };
+        if (page.length < pageSize) break;
+        offset += page.length;
+        continue;
+      }
+      if (page.length < pageSize || rows.length > budget) break;
+      offset += page.length;
+    }
+    if (rows.length > budget) break;
+  }
+
+  return {
+    edges: rows.slice(0, budget),
+    truncated: rows.length > budget,
+  };
+}
+
 async function fetchIncomingEdges(
   repositoryId: string,
   generationId: string,
   targetIds: string[],
-  relationshipTypes: readonly DependencyType[],
-  maxRows: number
+  relationshipTypes: readonly ImpactDependencyType[],
+  maxRows: number,
+  excludedSourceIds: string[] = []
 ): Promise<{ edges: ImpactEdgeRow[]; truncated: boolean }> {
-  if (targetIds.length === 0 || maxRows <= 0) {
-    return { edges: [], truncated: targetIds.length > 0 && maxRows <= 0 };
-  }
-
-  const rows: ImpactEdgeDatabaseRow[] = [];
-  const uniqueTargets = Array.from(new Set(targetIds));
+  if (targetIds.length === 0) return { edges: [], truncated: false };
   const supabase = await getSupabaseAdminClient();
-  for (let index = 0; index < uniqueTargets.length; index += 50) {
-    const batchTargets = uniqueTargets.slice(index, index + 50);
-    let offset = 0;
-    while (rows.length <= maxRows) {
-      const pageSize = Math.min(EDGE_PAGE_SIZE, maxRows + 1 - rows.length);
-      if (pageSize <= 0) break;
-      const { data, error } = await supabase
+  return fetchIncomingImpactEdges(
+    targetIds,
+    relationshipTypes,
+    maxRows,
+    async ({ targetIds: batchTargets, relationshipTypes: types, offset, pageSize, excludedSourceIds: excluded }) => {
+      let query = supabase
         .from("structural_edges")
         .select(EDGE_SELECT)
         .eq("repository_id", repositoryId)
         .eq("generation_id", generationId)
         .in("target_node_id", batchTargets)
-        .in("relationship_type", [...relationshipTypes])
+        .in("relationship_type", [...types]);
+      if (excluded.length > 0) {
+        query = query.not("source_node_id", "in", `(${excluded.join(",")})`);
+      }
+      const { data, error } = await query
         .order("source_file_path", { ascending: true })
         .order("start_line", { ascending: true })
         .order("id", { ascending: true })
         .range(offset, offset + pageSize - 1);
       if (error) throw new Error("Failed to query incoming impact relationships", { cause: error });
-      const page = (data ?? []) as unknown as ImpactEdgeDatabaseRow[];
-      rows.push(...page);
-      if (page.length < pageSize || rows.length > maxRows) break;
-      offset += page.length;
-    }
-    if (rows.length > maxRows) break;
-  }
-
-  return {
-    edges: rows.slice(0, maxRows).map(toImpactEdge),
-    truncated: rows.length > maxRows,
-  };
+      return ((data ?? []) as unknown as ImpactEdgeDatabaseRow[]).map(toImpactEdge);
+    },
+    excludedSourceIds
+  );
 }
 
 async function getSupabaseAdminClient() {

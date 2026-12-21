@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileTree } from "@/components/graph/file-tree";
 import { GraphDiagram } from "@/components/graph/graph-diagram";
+import { ImpactAnalysisPanel } from "@/components/impact/impact-analysis-panel";
 import type {
   FileGraphDetails,
   RepositoryGraphOverview,
@@ -78,9 +79,11 @@ function RelationshipSection({
 function SymbolDetails({
   relationships,
   onSelectNode,
+  onAnalyzeImpact,
 }: {
   relationships: SymbolRelationshipsResult;
   onSelectNode: (node: StructuralNodeSummary) => void;
+  onAnalyzeImpact: () => void;
 }) {
   const { symbol } = relationships;
   const exported = symbol.metadata.exported === true;
@@ -106,6 +109,13 @@ function SymbolDetails({
         </p>
       </div>
       <div className="space-y-3 border-t border-slate-100 pt-3">
+        <button
+          type="button"
+          onClick={onAnalyzeImpact}
+          className="w-full rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-blue-700"
+        >
+          Analyze Impact
+        </button>
         <RelationshipSection title="Contained by" nodes={relationships.containedBy} onSelect={onSelectNode} />
         <RelationshipSection title="Contains" nodes={relationships.contains} onSelect={onSelectNode} />
         <RelationshipSection title="Callers" nodes={relationships.callers} onSelect={onSelectNode} />
@@ -134,6 +144,8 @@ export function StructuralGraphExplorer({
   const [symbolLoading, setSymbolLoading] = useState(false);
   const [symbolError, setSymbolError] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<ExplorerPanel>("graph");
+  const [detailsMode, setDetailsMode] = useState<"symbol" | "impact">("symbol");
+  const [impactAutoRunKey, setImpactAutoRunKey] = useState(0);
   const overviewController = useRef<AbortController | null>(null);
   const fileController = useRef<AbortController | null>(null);
   const symbolController = useRef<AbortController | null>(null);
@@ -143,6 +155,7 @@ export function StructuralGraphExplorer({
     const controller = new AbortController();
     symbolController.current = controller;
     setSelectedSymbolId(symbolId);
+    setDetailsMode("symbol");
     setSymbolDetails(null);
     setSymbolLoading(true);
     setSymbolError(null);
@@ -253,6 +266,7 @@ export function StructuralGraphExplorer({
 
   const selectFile = (filePath: string) => {
     setMobilePanel("graph");
+    setDetailsMode("symbol");
     void loadFile(filePath);
   };
 
@@ -261,11 +275,19 @@ export function StructuralGraphExplorer({
       selectFile(node.filePath);
       return;
     }
+    setDetailsMode("symbol");
     if (node.filePath === selectedFile && fileDetails?.definedSymbols.some((item) => item.id === node.id)) {
       void loadSymbol(node.id);
     } else {
       void loadFile(node.filePath, node.id);
     }
+  };
+
+  const analyzeSelectedSymbol = () => {
+    if (!symbolDetails) return;
+    setDetailsMode("impact");
+    setMobilePanel("details");
+    setImpactAutoRunKey((key) => key + 1);
   };
 
   const retryOverview = () => {
@@ -434,9 +456,9 @@ export function StructuralGraphExplorer({
             )}
           </section>
 
-          <aside id="explorer-details-panel" role="tabpanel" aria-label="Selected symbol details" className={`${mobilePanel === "details" ? "flex" : "hidden"} min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-3 md:col-span-2 md:row-start-2 xl:col-span-1 xl:row-auto`}>
-            <h2 className="mb-3 shrink-0 border-b border-slate-100 pb-2 text-xs font-semibold text-slate-800">Details</h2>
-            <div className="subtle-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <aside id="explorer-details-panel" role="tabpanel" aria-label={detailsMode === "impact" ? "Impact analysis" : "Selected symbol details"} className={`${mobilePanel === "details" ? "flex" : "hidden"} min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-3 md:col-span-2 md:row-start-2 md:flex xl:col-span-1 xl:row-auto`}>
+            <h2 className="mb-3 shrink-0 border-b border-slate-100 pb-2 text-xs font-semibold text-slate-800">{detailsMode === "impact" ? "Impact Analysis" : "Details"}</h2>
+            <div className={`subtle-scrollbar min-h-0 flex-1 overscroll-contain ${detailsMode === "impact" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
             {symbolLoading ? (
               <div className="space-y-2 animate-pulse">
                 <div className="h-4 w-32 rounded bg-slate-200" />
@@ -446,7 +468,18 @@ export function StructuralGraphExplorer({
             ) : symbolError ? (
               <p className="text-xs text-red-700" role="alert">{symbolError}</p>
             ) : symbolDetails ? (
-              <SymbolDetails relationships={symbolDetails} onSelectNode={selectNode} />
+              detailsMode === "impact" ? (
+                <ImpactAnalysisPanel
+                  key={`${repository.id}-${symbolDetails.symbol.id}`}
+                  repositoryId={repository.id}
+                  target={symbolDetails.symbol}
+                  autoRunKey={impactAutoRunKey}
+                  onSelectNode={selectNode}
+                  onBackToDetails={() => setDetailsMode("symbol")}
+                />
+              ) : (
+                <SymbolDetails relationships={symbolDetails} onSelectNode={selectNode} onAnalyzeImpact={analyzeSelectedSymbol} />
+              )
             ) : fileDetails ? (
               <div className="space-y-3 text-xs text-slate-600">
                 <div>
