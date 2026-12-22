@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { RepositoryChat } from "@/components/chat/repository-chat";
 import { StructuralGraphExplorer } from "@/components/graph/structural-graph-explorer";
+import { RepositoryOnboardingPanel } from "@/components/onboarding/repository-onboarding-panel";
 import type { RepositorySummary } from "@/lib/repositories/types";
 
-type WorkspaceView = "chat" | "structure";
+type WorkspaceView = "chat" | "structure" | "onboarding";
 
 export function RepositoryWorkspace({
   repository,
@@ -14,6 +15,7 @@ export function RepositoryWorkspace({
 }) {
   const [view, setView] = useState<WorkspaceView>("chat");
   const [hasVisitedStructure, setHasVisitedStructure] = useState(false);
+  const [hasVisitedOnboarding, setHasVisitedOnboarding] = useState(false);
 
   return (
     <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 min-w-0 flex-col overflow-hidden lg:h-screen">
@@ -47,6 +49,20 @@ export function RepositoryWorkspace({
         >
           Structural Explorer
         </button>
+        <button
+          id="workspace-tab-onboarding"
+          type="button"
+          role="tab"
+          aria-selected={view === "onboarding"}
+          aria-controls="workspace-onboarding-panel"
+          onClick={() => {
+            setHasVisitedOnboarding(true);
+            setView("onboarding");
+          }}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-blue-600 ${view === "onboarding" ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`}
+        >
+          Onboarding
+        </button>
       </nav>
 
       <div
@@ -67,6 +83,17 @@ export function RepositoryWorkspace({
           className={`${view === "structure" ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
         >
           <StructuralGraphExplorer key={repository.id} repository={repository} />
+        </div>
+      )}
+      {hasVisitedOnboarding && (
+        <div
+          id="workspace-onboarding-panel"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-onboarding"
+          hidden={view !== "onboarding"}
+          className={`${view === "onboarding" ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
+        >
+          <RepositoryOnboardingPanel key={repository.id} repositoryId={repository.id} />
         </div>
       )}
     </div>
