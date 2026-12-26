@@ -2,6 +2,7 @@ import qdrant from "./qdrant";
 import { CODE_COLLECTION } from "./collection";
 import { generateEmbeddings } from "./embedding";
 import { getActiveRepositoryGeneration } from "@/services/repository/active-generation";
+import { withRegisteredRepositoryVectorWrite } from "./repository-vector-write";
 
 import type { CodeChunk } from "@/types/code-chunk";
 
@@ -37,10 +38,16 @@ export async function indexCodeChunks(
 
 export async function upsertCodeChunkBatch(
   batch: CodeChunk[],
-  embeddings: number[][]
+  embeddings: number[][],
+  options?: { beforeRegister?: () => void }
 ): Promise<void> {
   if (batch.length !== embeddings.length) {
     throw new Error("Each code chunk must have exactly one embedding");
+  }
+  if (batch.length === 0) return;
+  const repositoryId = batch[0].repositoryId;
+  if (batch.some((chunk) => chunk.repositoryId !== repositoryId)) {
+    throw new Error("A vector write batch must belong to one repository");
   }
 
     const points = batch.map((chunk, index) => ({
@@ -59,10 +66,15 @@ export async function upsertCodeChunkBatch(
       },
     }));
 
-    await qdrant.upsert(CODE_COLLECTION, {
-      wait: true,
-      points,
-    });
+    options?.beforeRegister?.();
+    await withRegisteredRepositoryVectorWrite(repositoryId, () =>
+      qdrant.upsert(CODE_COLLECTION, {
+        wait: true,
+        ordering: "strong",
+        timeout: 30,
+        points,
+      })
+    );
 }
 
 export async function reindexRepositoryCodeChunks(
@@ -164,6 +176,34 @@ export async function deleteRepositoryGeneration(
     },
     wait: true,
   });
+}
+
+export function buildRepositoryDeletionFilter(repositoryId: string) {
+  return {
+    must: [{ key: "repositoryId", match: { value: repositoryId } }],
+  };
+}
+
+export async function deleteAllRepositoryCodeChunks(
+  repositoryId: string,
+  ordering?: "weak" | "medium" | "strong"
+): Promise<void> {
+  await qdrant.delete(CODE_COLLECTION, {
+    filter: buildRepositoryDeletionFilter(repositoryId),
+    wait: true,
+    ...(ordering ? { ordering } : {}),
+  });
+}
+
+export async function repositoryHasCodeChunks(repositoryId: string): Promise<boolean> {
+  const page = await qdrant.scroll(CODE_COLLECTION, {
+    filter: buildRepositoryDeletionFilter(repositoryId),
+    limit: 1,
+    consistency: "all",
+    with_payload: false,
+    with_vector: false,
+  });
+  return page.points.length > 0;
 }
 
 async function getRepositoryPointIds(

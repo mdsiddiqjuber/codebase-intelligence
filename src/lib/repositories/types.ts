@@ -1,5 +1,7 @@
 export interface RepositoryIngestionInfo {
+  jobId: string;
   jobStatus: "pending" | "processing" | "paused" | "failed" | "completed";
+  leaseExpiresAt: string | null;
   totalFiles: number;
   completedFiles: number;
   failedFiles: number;
@@ -32,6 +34,25 @@ export function getRepositoryStatusInfo(
 
   switch (effective.toLowerCase()) {
     case "completed":
+      if (!repo.latestIngestion) {
+        return { label: "Completed", tone: "slate" };
+      }
+
+      if (
+        repo.latestIngestion.completedFiles === 0 ||
+        repo.latestIngestion.indexedChunks === 0
+      ) {
+        return { label: "No indexable files", tone: "amber" };
+      }
+
+      if (
+        !Number.isFinite(repo.latestIngestion.completedFiles) ||
+        !Number.isFinite(repo.latestIngestion.indexedChunks)
+      ) {
+        return { label: "Completed", tone: "slate" };
+      }
+
+      return { label: "Indexed", tone: "emerald" };
     case "indexed":
     case "ready":
       return { label: "Indexed", tone: "emerald" };

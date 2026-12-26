@@ -3,10 +3,37 @@ const MAX_GITHUB_ATTEMPTS = 3;
 const BASE_RETRY_DELAY_MS = 1_000;
 const MAX_AUTOMATIC_RETRY_WAIT_MS = 60_000;
 
+export class GitHubApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, statusText: string) {
+    super(`GitHub API error: ${status}${statusText ? ` ${statusText}` : ""}`);
+    this.name = "GitHubApiError";
+    this.status = status;
+  }
+}
+
+export class GitHubNetworkError extends Error {
+  constructor(cause?: unknown) {
+    super("GitHub request failed after bounded retries", { cause });
+    this.name = "GitHubNetworkError";
+  }
+}
+
+export class GitHubResponseError extends Error {
+  constructor() {
+    super("GitHub returned an invalid repository response");
+    this.name = "GitHubResponseError";
+  }
+}
+
 export class GitHubRateLimitError extends Error {
+  readonly retryAfterMs: number | undefined;
+  readonly attempts: number;
+
   constructor(
-    readonly retryAfterMs: number | undefined,
-    readonly attempts: number
+    retryAfterMs: number | undefined,
+    attempts: number
   ) {
     super(
       retryAfterMs === undefined
@@ -14,13 +41,16 @@ export class GitHubRateLimitError extends Error {
         : `GitHub API rate limit exceeded. Retry after ${Math.ceil(retryAfterMs / 1_000)} seconds.`
     );
     this.name = "GitHubRateLimitError";
+    this.retryAfterMs = retryAfterMs;
+    this.attempts = attempts;
   }
 }
 
-async function githubFetch(url: string) {
+async function githubFetch(url: string, fetchImplementation: typeof fetch = fetch) {
   const token = process.env.GITHUB_TOKEN?.trim();
   const headers: HeadersInit = {
     Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   let totalRetryWaitMs = 0;
@@ -28,15 +58,15 @@ async function githubFetch(url: string) {
   for (let attempt = 1; attempt <= MAX_GITHUB_ATTEMPTS; attempt++) {
     let response: Response;
     try {
-      response = await fetch(url, { headers });
+      response = await fetchImplementation(url, { method: "GET", headers });
     } catch (error) {
       if (!(error instanceof TypeError) || attempt === MAX_GITHUB_ATTEMPTS) {
-        throw error;
+        throw new GitHubNetworkError(error);
       }
 
       const retryDelay = getBackoffDelay(attempt);
       if (totalRetryWaitMs + retryDelay > MAX_AUTOMATIC_RETRY_WAIT_MS) {
-        throw error;
+        throw new GitHubNetworkError(error);
       }
 
       totalRetryWaitMs += retryDelay;
@@ -48,8 +78,11 @@ async function githubFetch(url: string) {
       try {
         return await response.json();
       } catch (error) {
-        if (!(error instanceof TypeError) || attempt === MAX_GITHUB_ATTEMPTS) {
-          throw error;
+        if (!(error instanceof TypeError)) {
+          throw new GitHubResponseError();
+        }
+        if (attempt === MAX_GITHUB_ATTEMPTS) {
+          throw new GitHubResponseError();
         }
 
         const retryDelay = getBackoffDelay(attempt);
@@ -89,14 +122,10 @@ async function githubFetch(url: string) {
         }
       }
 
-      throw new Error(
-        `GitHub API server error: ${response.status} ${response.statusText} after ${attempt} attempts`
-      );
+      throw new GitHubApiError(response.status, response.statusText);
     }
 
-    throw new Error(
-      `GitHub API error: ${response.status} ${response.statusText}`
-    );
+    throw new GitHubApiError(response.status, response.statusText);
   }
 
   throw new Error("GitHub request ended without a response");
@@ -200,4 +229,37 @@ export async function getBlob(
   return githubFetch(
     `${GITHUB_API}/repos/${owner}/${repo}/git/blobs/${sha}`
   );
+}
+
+export interface GitHubRepositoryMetadata {
+  name: string;
+  html_url: string;
+  default_branch: string;
+  owner: { login: string };
+}
+
+export function buildGitHubRepositoryApiUrl(owner: string, repository: string): string {
+  return `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`;
+}
+
+export async function getGitHubRepositoryMetadata(
+  owner: string,
+  repository: string,
+  fetchImplementation: typeof fetch = fetch
+): Promise<GitHubRepositoryMetadata> {
+  const payload = await githubFetch(
+    buildGitHubRepositoryApiUrl(owner, repository),
+    fetchImplementation
+  ) as Partial<GitHubRepositoryMetadata>;
+
+  if (
+    typeof payload?.name !== "string" ||
+    typeof payload.html_url !== "string" ||
+    typeof payload.default_branch !== "string" ||
+    typeof payload.owner?.login !== "string"
+  ) {
+    throw new GitHubResponseError();
+  }
+
+  return payload as GitHubRepositoryMetadata;
 }
