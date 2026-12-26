@@ -21,8 +21,10 @@ interface RepositoryRow {
 }
 
 interface IngestionJobRow {
+  id: string;
   repository_id: string;
   status: RepositoryIngestionInfo["jobStatus"];
+  lease_expires_at: string | null;
   total_files: number;
   completed_files: number;
   failed_files: number;
@@ -52,7 +54,9 @@ function mapRepository(
     lastIndexedAt: activatedAt ?? latestJob?.completed_at ?? null,
     latestIngestion: latestJob
       ? {
+          jobId: latestJob.id,
           jobStatus: latestJob.status,
+          leaseExpiresAt: latestJob.lease_expires_at,
           totalFiles: latestJob.total_files,
           completedFiles: latestJob.completed_files,
           failedFiles: latestJob.failed_files,
@@ -87,7 +91,7 @@ export async function listRepositories(): Promise<RepositorySummary[]> {
     supabase
       .from("ingestion_jobs")
       .select(
-        "repository_id, status, total_files, completed_files, failed_files, indexed_chunks, completed_at, updated_at"
+        "id, repository_id, status, lease_expires_at, total_files, completed_files, failed_files, indexed_chunks, completed_at, updated_at"
       )
       .in("repository_id", repoIds)
       .order("updated_at", { ascending: false }),
@@ -150,7 +154,7 @@ export async function getRepositoryById(
     supabase
       .from("ingestion_jobs")
       .select(
-        "repository_id, status, total_files, completed_files, failed_files, indexed_chunks, completed_at, updated_at"
+        "id, repository_id, status, lease_expires_at, total_files, completed_files, failed_files, indexed_chunks, completed_at, updated_at"
       )
       .eq("repository_id", normalizedId)
       .order("updated_at", { ascending: false })

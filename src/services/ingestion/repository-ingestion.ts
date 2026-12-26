@@ -21,6 +21,7 @@ import {
   upsertCodeChunkBatch,
 } from "@/services/vector/batch-indexer";
 import { generateEmbeddings } from "@/services/vector/embedding";
+import { embedAndIndexBatch } from "@/services/ingestion/embed-index-batch";
 import { ensureCodeCollection } from "@/services/vector/collection";
 import { getActiveRepositoryGeneration } from "@/services/repository/active-generation";
 import type { IngestionResult } from "@/types/ingestion";
@@ -317,7 +318,7 @@ async function processPendingFiles(
       try {
         const checkpoint = await claimNextIngestionFile(jobId, leaseToken);
         if (!checkpoint) return;
-        await processCheckpoint(repository, checkpoint, leaseToken, generationId);
+        await processCheckpoint(repository, checkpoint, leaseToken, generationId, isLeaseLost);
       } catch (error) {
         fatalError ??= error;
         return;
@@ -334,13 +335,15 @@ async function processCheckpoint(
   repository: Repository,
   checkpoint: IngestionFileCheckpoint,
   leaseToken: string,
-  generationId: string
+  generationId: string,
+  isLeaseLost: () => boolean
 ): Promise<void> {
   let stage: IngestionFailureStage = "fetch";
   let fileHash: string | null = null;
   let extractedChunks = 0;
   const indexedPointIds: string[] = [];
   try {
+    if (isLeaseLost()) throw new Error("Ingestion lease was lost before processing the file");
     const sourceCode = await fetchSourceFile(
       repository.owner,
       repository.name,
@@ -358,14 +361,23 @@ async function processCheckpoint(
     extractedChunks = chunks.length;
 
     for (let i = 0; i < chunks.length; i += INDEX_BATCH_SIZE) {
+      if (isLeaseLost()) throw new Error("Ingestion lease was lost before indexing a file batch");
       const batch = chunks.slice(i, i + INDEX_BATCH_SIZE);
       stage = "embedding";
-      const embeddings = await generateEmbeddings(batch.map((chunk) => chunk.content));
-      stage = "indexing";
-      await upsertCodeChunkBatch(batch, embeddings);
+      await embedAndIndexBatch(
+        batch,
+        isLeaseLost,
+        async (contents) => generateEmbeddings(contents),
+        (items) => items.map((chunk) => chunk.content),
+        (items, embeddings, beforeRegister) => {
+          stage = "indexing";
+          return upsertCodeChunkBatch(items, embeddings, { beforeRegister });
+        }
+      );
       indexedPointIds.push(...batch.map((chunk) => chunk.id));
     }
 
+    if (isLeaseLost()) throw new Error("Ingestion lease was lost before persisting file structure");
     stage = "processing";
     await upsertFileStructuralNodes(repository.id, generationId, structure);
     const saved = await completeIngestionFile({

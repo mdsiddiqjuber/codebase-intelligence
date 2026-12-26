@@ -38,7 +38,7 @@ test("generation is part of deterministic point identity and payload", () => {
   assert.match(chunker, /context\.generationId \? \[context\.generationId\] : \[\]/);
   assert.match(indexer, /generationId: chunk\.generationId/);
   assert.match(ingestion, /const generationId = \(await getIngestionJob\(jobId\)\)\.generation_id/);
-  assert.match(ingestion, /processCheckpoint\(repository, checkpoint, leaseToken, generationId\)/);
+  assert.match(ingestion, /processCheckpoint\(repository, checkpoint, leaseToken, generationId, isLeaseLost\)/);
 });
 
 test("semantic search filters by repository and active generation", () => {
