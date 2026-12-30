@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import { LogoutButton } from "@/components/auth/logout-button";
 import {
   getRepositoryStatusInfo,
   type RepositorySummary,
@@ -117,6 +118,9 @@ function SidebarContent({
           )}
         </div>
       </nav>
+      <div className="border-t border-slate-200 p-3">
+        <LogoutButton />
+      </div>
     </div>
   );
 }
@@ -193,7 +197,7 @@ export function AppShell({ repositories, children }: AppShellProps) {
           >
             Codebase Intelligence
           </Link>
-          <span className="w-9" aria-hidden="true" />
+          <LogoutButton className="w-20" />
         </header>
 
         <main className="min-h-0 min-w-0 flex-1">{children}</main>
